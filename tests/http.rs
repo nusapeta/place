@@ -4,8 +4,8 @@ use nusa_place::build::build_data;
 use nusa_place::manifest::write_manifest;
 use nusa_place::writer::write_index;
 use serde_json::Value;
-use std::io::{Read, Write};
-use std::net::{TcpListener, TcpStream};
+use std::io::{BufRead, Read, Write};
+use std::net::TcpStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
@@ -13,6 +13,9 @@ use std::time::{Duration, Instant};
 struct Server {
     child: Child,
     port: u16,
+    // Held so the child keeps a stderr it can write to: the server logs startup
+    // and errors there, and a panicking print would take the process down.
+    _stderr: Option<std::io::BufReader<std::process::ChildStderr>>,
 }
 
 impl Drop for Server {
@@ -84,14 +87,6 @@ fn request(port: u16, method: &str, path: &str) -> Response {
     }
 }
 
-fn free_port() -> u16 {
-    TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
-}
-
 fn build_fixture(dir: &Path) -> (PathBuf, PathBuf) {
     let pbf = Path::new("tests/fixtures/mini.pbf");
     let (data, report) = build_data(pbf).unwrap();
@@ -103,19 +98,34 @@ fn build_fixture(dir: &Path) -> (PathBuf, PathBuf) {
 }
 
 fn start(index: &Path, manifest: &Path) -> Server {
-    let port = free_port();
-    let child = Command::new(env!("CARGO_BIN_EXE_nusa-place"))
+    // Bind port 0: the server reports the port it got on its first stderr line.
+    // Picking a free port here and hoping it is still free when the child binds
+    // races other tests in this binary, and a test that loses the race talks to
+    // its neighbour's server.
+    let mut child = Command::new(env!("CARGO_BIN_EXE_nusa-place"))
         .arg("--index")
         .arg(index)
         .arg("--manifest")
         .arg(manifest)
         .arg("--bind")
-        .arg(format!("127.0.0.1:{port}"))
+        .arg("127.0.0.1:0")
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
+        .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-    let server = Server { child, port };
+    let mut stderr = std::io::BufReader::new(child.stderr.take().unwrap());
+    let mut line = String::new();
+    stderr.read_line(&mut line).unwrap();
+    let port = line
+        .rsplit(':')
+        .next()
+        .and_then(|raw| raw.trim().parse().ok())
+        .unwrap_or_else(|| panic!("unexpected startup line: {line:?}"));
+    let server = Server {
+        child,
+        port,
+        _stderr: Some(stderr),
+    };
     let deadline = Instant::now() + Duration::from_secs(10);
     while Instant::now() < deadline {
         if TcpStream::connect(("127.0.0.1", port)).is_ok() {
@@ -133,6 +143,35 @@ fn fixture_server() -> (Server, tempfile::TempDir) {
     (server, dir)
 }
 
+fn suggest_server() -> (Server, tempfile::TempDir) {
+    let dir = tempfile::TempDir::new().unwrap();
+    let pbf = Path::new("tests/fixtures/mini.pbf");
+    let (mut data, report) = build_data(pbf).unwrap();
+    data.places.push(nusa_place::model::Place {
+        place_id: nusa_place::place_id::encode(1, 7).unwrap(),
+        kind: 1,
+        osm_id: 7,
+        name: "Monumen Nasional".to_string(),
+        variants: vec![("alt_name".to_string(), "Monas".to_string())],
+        lat_e7: -61_750_000,
+        lon_e7: 1_068_270_000,
+        importance: 0.9,
+        admin_id: 0,
+        bbox_min_lat_e7: -61_760_000,
+        bbox_max_lat_e7: -61_740_000,
+        bbox_min_lon_e7: 1_068_260_000,
+        bbox_max_lon_e7: 1_068_280_000,
+        class: "tourism".to_string(),
+        r#type: "monument".to_string(),
+    });
+    data.counters.features += 1;
+    let index = dir.path().join("suggest.idx");
+    let summary = write_index(&data, &index).unwrap();
+    let manifest = dir.path().join("suggest.idx.json");
+    write_manifest(&manifest, pbf, &summary, &report).unwrap();
+    (start(&index, &manifest), dir)
+}
+
 #[test]
 fn all_endpoints_serve_the_fixture() {
     let (server, _dir) = fixture_server();
@@ -146,12 +185,12 @@ fn all_endpoints_serve_the_fixture() {
     );
     assert!(health.header("x-request-id").is_some());
     assert_eq!(health.json()["status"], "ok");
-    assert_eq!(health.json()["format_version"], 1);
+    assert_eq!(health.json()["format_version"], 2);
 
     let version = request(port, "GET", "/version");
     assert_eq!(version.status, 200);
     assert_eq!(version.json()["api"], "v1");
-    assert_eq!(version.json()["format_version"], 1);
+    assert_eq!(version.json()["format_version"], 2);
     assert!(version.json()["index_sha256"].as_str().unwrap().len() == 64);
 
     let search = request(port, "GET", "/search?q=indomaret&limit=5");
@@ -203,9 +242,10 @@ fn all_endpoints_serve_the_fixture() {
 
     let reverse = request(port, "GET", "/reverse?lat=-6.2&lon=106.816");
     assert_eq!(reverse.status, 200);
-    assert_eq!(reverse.json()["name"], "Jakarta");
+    assert_eq!(reverse.json()["name"], "Jalan Panjang");
     assert!(reverse.json()["lat"].is_string());
     assert!(reverse.json()["place_id"].is_number());
+    assert!(reverse.json()["distance_m"].as_f64().unwrap() < 10.0);
 
     let lookup = request(port, "GET", "/lookup?osm_ids=N1,W100");
     assert_eq!(lookup.status, 200);
@@ -277,8 +317,12 @@ fn invalid_inputs_return_json_errors_and_allow_header() {
     assert_eq!(long_road.status, 200);
     assert_eq!(long_road.json()["name"], "Jalan Panjang");
     assert_eq!(long_road.json()["osm_id"], 101);
+    let long_road_end = request(port, "GET", "/reverse?lat=-6.2&lon=106.94&radius=1000");
+    assert_eq!(long_road_end.status, 200);
+    assert_eq!(long_road_end.json()["name"], "Jalan Panjang");
+    assert!(long_road_end.json()["distance_m"].as_f64().unwrap() < 10.0);
 
-    let missing = request(port, "GET", "/reverse?lat=-6.2&lon=106.9&radius=1000");
+    let missing = request(port, "GET", "/reverse?lat=-7.0&lon=107.0&radius=1000");
     assert_eq!(missing.status, 404);
     assert_eq!(missing.json()["error"], "not_found");
 
@@ -289,4 +333,84 @@ fn invalid_inputs_return_json_errors_and_allow_header() {
     let unknown = request(port, "GET", "/nope");
     assert_eq!(unknown.status, 404);
     assert_eq!(unknown.json()["error"], "not_found");
+}
+
+#[test]
+fn admin_reverse_returns_hierarchy_and_errors() {
+    let (server, _dir) = fixture_server();
+    let port = server.port;
+
+    let response = request(port, "GET", "/admin/reverse?lat=-6.195&lon=106.815");
+    assert_eq!(response.status, 200);
+    let body = response.json();
+    assert_eq!(body["name"], "Gambir Village");
+    assert_eq!(body["osm_type"], "relation");
+    assert_eq!(body["osm_id"], 1003);
+    assert_eq!(body["admin_id"], 4);
+    assert_eq!(body["ambiguous"], false);
+    assert_eq!(body["address"]["village"], "Gambir Village");
+    assert_eq!(body["address"]["county"], "Gambir");
+    assert_eq!(body["address"]["city"], "Jakarta Pusat");
+    assert_eq!(body["address"]["state"], "Daerah Khusus Jakarta");
+    assert_eq!(body["address"]["country"], "Indonesia");
+    assert_eq!(
+        body["display_name"],
+        "Gambir Village, Gambir, Jakarta Pusat, Daerah Khusus Jakarta, Indonesia"
+    );
+
+    let missing = request(port, "GET", "/admin/reverse?lat=-7.0&lon=107.0");
+    assert_eq!(missing.status, 404);
+    assert_eq!(missing.json()["error"], "not_found");
+
+    let invalid = request(port, "GET", "/admin/reverse?lat=91&lon=0");
+    assert_eq!(invalid.status, 400);
+    assert_eq!(invalid.json()["error"], "invalid_request");
+}
+
+#[test]
+fn suggest_returns_prefix_matches_with_spatial_bias() {
+    let (server, _dir) = suggest_server();
+    let port = server.port;
+
+    let response = request(port, "GET", "/suggest?q=mona");
+    assert_eq!(response.status, 200);
+    let rows = response.json();
+    let rows = rows.as_array().unwrap();
+    assert_eq!(rows[0]["name"], "Monumen Nasional");
+    assert_eq!(rows[0]["match"], "prefix");
+    assert!(rows[0]["score"].as_f64().is_some_and(|score| score > 0.0));
+    assert!(rows.len() <= 20);
+
+    let biased = request(
+        port,
+        "GET",
+        "/suggest?q=mona&lat=-6.175&lon=106.827&limit=3",
+    );
+    assert_eq!(biased.status, 200);
+    assert_eq!(biased.json()[0]["name"], "Monumen Nasional");
+
+    let folded = request(port, "GET", "/suggest?q=MONA");
+    assert_eq!(folded.json()[0]["name"], "Monumen Nasional");
+
+    let abbreviated = request(port, "GET", "/suggest?q=Jl.%20Merdeka");
+    assert_eq!(abbreviated.json()[0]["name"], "Jalan Merdeka");
+
+    for path in [
+        "/suggest",
+        "/suggest?q=mo",
+        "/suggest?q=mona&limit=21",
+        "/suggest?q=mona&lat=-6.175",
+        "/suggest?q=mona&format=xml",
+    ] {
+        let response = request(port, "GET", path);
+        assert_eq!(response.status, 400, "{path}: {}", response.json());
+    }
+
+    let empty = request(port, "GET", "/suggest?q=xyz");
+    assert_eq!(empty.status, 200);
+    assert!(empty.json().as_array().unwrap().is_empty());
+
+    let method = request(port, "POST", "/suggest?q=mona");
+    assert_eq!(method.status, 405);
+    assert_eq!(method.header("allow"), Some("GET"));
 }

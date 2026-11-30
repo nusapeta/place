@@ -26,7 +26,9 @@ Coordinates are decimal strings. `place_id` and `osm_id` are numbers.
 | Method | Path | Function |
 |---|---|---|
 | GET | `/search` | Forward search by name |
+| GET | `/suggest` | Prefix autocomplete from name/token FST |
 | GET | `/reverse` | Nearest feature to a coordinate |
+| GET | `/admin/reverse` | Deepest admin area for a coordinate |
 | GET | `/lookup` | Fetch features by ID |
 | GET | `/healthz` | Index status and server readiness |
 | GET | `/version` | Server and manifest versions |
@@ -107,9 +109,55 @@ GET /search?q=malioboro&lat=-7.7956&lon=110.3695&limit=2&addressdetails=1
 The example is illustrative. `place_id`, `osm_id`, coordinates, and
 `importance` are not build output.
 
-## 5. `GET /reverse`
+
+## 5. `GET /suggest`
 
 ### 5.1 Parameters
+
+| Parameter | Required | Range | Default | Note |
+|---|---|---|---|---|
+| `q` | Yes | At least 3 characters after normalization, at most 256 bytes | | Name prefix |
+| `limit` | No | 1 to 20 | 5 | Maximum result count |
+| `lat`, `lon` | No | -90..90, -180..180 | | Must be paired; spatial grid bias |
+
+### 5.2 Behavior
+
+- `q` is normalized first: lowercase, NFKC, diacritics removed, and
+  abbreviations such as `Jl.`, `Kec.`, `Kab.` expanded.
+- Candidates come from prefix walks over the existing name FST and token FST.
+  The endpoint adds no index section.
+- Token FST prefix walking is capped at 2,000 rows to bound cost.
+- `lat`/`lon` bias only; they do not filter. Grid cells equal or adjacent to
+  the bias cell receive a distance-scaled bonus.
+- Every result includes `match` set to `prefix` and a numeric `score`. `score`
+  drives ordering and is not guaranteed stable across index builds.
+- Results are ordered by `score` descending, then `importance` descending,
+  then `place_id` ascending. A query with no candidates returns `[]`.
+
+### 5.3 Example
+
+```http
+GET /suggest?q=mona&lat=-6.175&lon=106.827&limit=3
+```
+
+```json
+[
+  {
+    "place_id": 2251799813685399,
+    "name": "Monumen Nasional",
+    "display_name": "Monumen Nasional, Indonesia",
+    "match": "prefix",
+    "score": 2.4
+  }
+]
+```
+
+Example trimmed for brevity; full results use the same `jsonv2` fields as
+`/search`. Values are illustrative, not build output.
+
+## 6. `GET /reverse`
+
+### 6.1 Parameters
 
 | Parameter | Required | Range | Default | Note |
 |---|---|---|---|---|
@@ -120,7 +168,7 @@ The example is illustrative. `place_id`, `osm_id`, coordinates, and
 
 `zoom` and geometry parameters are not supported in v1.
 
-### 5.2 Behavior
+### 6.2 Behavior
 
 - Returns one nearest feature inside the radius.
 - If no feature exists, returns 404 with `error=not_found`.
@@ -128,7 +176,7 @@ The example is illustrative. `place_id`, `osm_id`, coordinates, and
   differ by less than 25 meters.
 - There is no house-number interpolation.
 
-### 5.3 Example
+### 6.3 Example
 
 ```http
 GET /reverse?lat=-7.7956&lon=110.3695&radius=500&addressdetails=1
@@ -158,9 +206,62 @@ GET /reverse?lat=-7.7956&lon=110.3695&radius=500&addressdetails=1
 }
 ```
 
-## 6. `GET /lookup`
+## 7. `GET /admin/reverse`
 
-### 6.1 Parameters
+### 7.1 Parameters
+
+| Parameter | Required | Range | Note |
+|---|---|---|---|
+| `lat` | Yes | -90..90 | Latitude |
+| `lon` | Yes | -180..180 | Longitude |
+
+The response always includes `address`. `addressdetails` does not change it.
+
+### 7.2 Behavior
+
+- Returns the deepest admin area whose polygon contains the point.
+- Hierarchy comes from admin `parent_id`, not centroid distance.
+- `display_name` lists names from the deepest area to the province, then
+  `Indonesia`.
+- `address` uses `village` for level 7, `county` for level 6, `city` for level 5,
+  and `state` for level 4.
+- `ambiguous` is `true` when more than one polygon at the deepest level
+  contains the point; the smallest `admin_id` wins.
+- 404 if no polygon contains the point.
+- 501 with `error=no_admin_polygons` if the index has no polygon section.
+
+### 7.3 Example
+
+```http
+GET /admin/reverse?lat=-6.195&lon=106.815
+```
+
+```json
+{
+  "place_id": 1351079888221220,
+  "licence": "ODbL 1.0, © OpenStreetMap contributors",
+  "osm_type": "relation",
+  "osm_id": 1003,
+  "name": "Gambir Village",
+  "display_name": "Gambir Village, Gambir, Jakarta Pusat, Daerah Khusus Jakarta, Indonesia",
+  "address": {
+    "village": "Gambir Village",
+    "county": "Gambir",
+    "city": "Jakarta Pusat",
+    "state": "Daerah Khusus Jakarta",
+    "country": "Indonesia",
+    "country_code": "id"
+  },
+  "admin_id": 4,
+  "ambiguous": false
+}
+```
+
+The example uses `tests/fixtures/mini.pbf`, not production data.
+
+## 8. `GET /lookup`
+
+### 8.1 Parameters
 
 | Parameter | Required | Range | Note |
 |---|---|---|---|
@@ -171,14 +272,14 @@ GET /reverse?lat=-7.7956&lon=110.3695&radius=500&addressdetails=1
 Only one of `osm_ids` or `place_ids` MAY be sent. If both are sent, the server
 returns 400.
 
-### 6.2 Behavior
+### 8.2 Behavior
 
 - The result is an array containing only found IDs.
 - Result order follows request order.
 - Missing IDs are omitted, not treated as errors.
 - Prefixes `N`, `W`, `R` are case-insensitive.
 
-### 6.3 Example
+### 8.3 Example
 
 ```http
 GET /lookup?osm_ids=N123,W456&addressdetails=0
@@ -203,15 +304,15 @@ GET /lookup?osm_ids=N123,W456&addressdetails=0
 ]
 ```
 
-## 7. Operational endpoints
+## 9. Operational endpoints
 
-### 7.1 `/healthz`
+### 9.1 `/healthz`
 
 ```json
 {
   "status": "ok",
   "index": "places.idx",
-  "format_version": 1,
+  "format_version": 2,
   "manifest_sha256": "abc123..."
 }
 ```
@@ -219,21 +320,21 @@ GET /lookup?osm_ids=N123,W456&addressdetails=0
 Status is 200 only when the index is mapped and the header is valid. Status is
 503 when the index is not ready. This endpoint does not search.
 
-### 7.2 `/version`
+### 9.2 `/version`
 
 ```json
 {
-  "server": "nusa-place 0.1.0",
+  "server": "nusa-place 0.2.0",
   "api": "v1",
-  "format_version": 1,
-  "builder": "nusa-place-build 0.1.0",
+  "format_version": 2,
+  "builder": "nusa-place-build 0.2.0",
   "pbf_sha256": "def456...",
   "index_sha256": "abc123...",
   "built_at": "2026-11-13T00:00:00Z"
 }
 ```
 
-### 7.3 `/metrics`
+### 9.3 `/metrics`
 
 Prometheus text format. Minimum metrics:
 
@@ -247,7 +348,7 @@ Prometheus text format. Minimum metrics:
 
 There are no `q`, `lat`, `lon`, or `place_id` labels.
 
-## 8. Errors
+## 10. Errors
 
 Shape:
 
@@ -272,7 +373,7 @@ Shape:
 `X-Request-ID` is always returned. For 429 and 503, include `Retry-After` in
 seconds.
 
-## 9. Nominatim compatibility
+## 11. Nominatim compatibility
 
 | Nominatim feature | Nusapeta Place v1 |
 |---|---|
@@ -293,7 +394,7 @@ seconds.
 Response fields absent from `nusapeta-place` MUST NOT be assumed empty. Clients
 MUST check the fields they use.
 
-## 10. Attribution and license
+## 12. Attribution and license
 
 Every result contains:
 
@@ -304,9 +405,9 @@ licence: "ODbL 1.0, © OpenStreetMap contributors"
 Attribution MUST also be visible in documentation and in any UI that displays
 results. OSM data is ODbL 1.0. `nusapeta-place` code is MIT.
 
-## 11. Limits and versioning
+## 13. Limits and versioning
 
-- `q` is at most 256 bytes.
+- `q` is at most 256 bytes; `/suggest` requires at least 3 characters.
 - `limit` is at most 20.
 - `radius` is at most 10 km.
 - `osm_ids` or `place_ids` is at most 50.

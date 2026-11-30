@@ -24,7 +24,11 @@ acuan review dan operasi.
 15. [research/P4-EVIDENCE](research/P4-EVIDENCE.md): relevance, reverse, beban,
     dan release drill.
 16. [research/NFR-REVIEW](research/NFR-REVIEW.md): status gate NFR.
-17. [releases/v0.1.0](releases/v0.1.0.md): catatan rilis v1.
+17. [releases/v0.2.1](releases/v0.2.1.md): catatan rilis 0.2.1 (patch path
+    `/suggest` dan `/admin/reverse`), dan [releases/v0.2.0](releases/v0.2.0.md):
+    catatan rilis 0.2.0 (index format
+    v2, admin polygon, way line, suggest).
+18. [releases/v0.1.0](releases/v0.1.0.md): catatan rilis v1.
 
 ## Status dokumen
 
@@ -106,6 +110,7 @@ ADR yang sudah ada:
 - [0005: Engine pencarian](decisions/0005-engine.md)
 - [0006: Fuzzy v1](decisions/0006-fuzzy.md)
 - [0007: Importance](decisions/0007-importance.md)
+- [0008: Format index v2](decisions/0008-index-format-v2.md)
 
 ## Konvensi penulisan
 

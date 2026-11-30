@@ -6,17 +6,25 @@ Geocoder mandiri untuk Indonesia dari OpenStreetMap. Target bentuknya satu
 crate Rust dengan dua binary, builder batch dan server HTTP, satu file index
 `mmap`, dan tanpa service database.
 
+[![CI](https://github.com/nusapeta/place/actions/workflows/ci.yml/badge.svg)](https://github.com/nusapeta/place/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/nusapeta/place?sort=semver&label=release)](https://github.com/nusapeta/place/releases/latest)
+[![Rust](https://img.shields.io/badge/Rust-1.99-000000?logo=rust)](rust-toolchain.toml)
+[![License](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
+[![Data](https://img.shields.io/badge/data-ODbL-green)](https://www.openstreetmap.org/copyright)
+[![Status](https://img.shields.io/badge/status-research%20preview-orange)](#batasan)
+
 > **English:** Nusapeta Place is a self-hosted OpenStreetMap geocoder for Indonesia.
 > It resolves place names, performs nearest-feature reverse geocoding, and
 > exposes stable place identifiers. The design target is a small operational
 > footprint: one Rust crate with two binaries, one server process, one
 > memory-mapped index file, and no database service.
 
-Status: **v1 kandidat rilis**. Builder, server, format index, dataset uji,
-container, metrik, alert, dan prosedur promote/rollback sudah ada. Angka
-performa di [docs/BENCHMARKS.md](docs/BENCHMARKS.md) adalah hasil pengukuran
-pada mesin uji, bukan target. Catatan rilis:
-[docs/releases/v0.1.0.md](docs/releases/v0.1.0.md).
+Status: **v1 kandidat rilis**, rilis 0.2.1 dengan index format v2. Builder,
+server, format index, dataset uji, container, metrik, alert, dan prosedur
+promote/rollback sudah ada. Angka performa di
+[docs/BENCHMARKS.md](docs/BENCHMARKS.md) adalah hasil pengukuran pada mesin uji,
+bukan target. Catatan rilis:
+[docs/releases/v0.2.1.md](docs/releases/v0.2.1.md).
 
 ## Mulai cepat
 
@@ -50,7 +58,7 @@ curl 'http://127.0.0.1:8090/metrics'
 ```
 
 Build penuh Indonesia memerlukan PBF dan RAM puncak sekitar 8 GiB. Index
-final 141.997.032 B untuk 1.226.755 fitur. Container memakai port 8090 dan
+final 386.376.512 B untuk 1.226.755 fitur. Container memakai port 8090 dan
 mengharapkan index di `/data`.
 
 ## Toolchain
@@ -115,7 +123,10 @@ occupancy grid ada di
 ## Scope v1
 
 - `GET /search?q=...` untuk nama tempat, POI, jalan, dan wilayah.
-- `GET /reverse?lat=...&lon=...` untuk fitur bernama terdekat.
+- `GET /reverse?lat=...&lon=...` untuk fitur bernama terdekat, memakai geometri
+  jalan untuk jalan panjang dan mengembalikan `distance_m`.
+- `GET /admin/reverse?lat=...&lon=...` untuk area admin terdalam dari
+  polygon yang tersimpan.
 - `GET /lookup?osm_ids=...` dan lookup `place_id`.
 - Hierarki administratif untuk `display_name` dan `address`, bila polygon
   tersedia.
@@ -174,7 +185,7 @@ kontrak ada di [docs/INDEX-FORMAT.md](docs/INDEX-FORMAT.md) dan
 | [docs/research/NFR-REVIEW.md](docs/research/NFR-REVIEW.md) | Status gate NFR |
 | [docs/DEPENDENCIES.md](docs/DEPENDENCIES.md) | Lisensi, audit, dan atribusi |
 | [deploy/README.md](deploy/README.md) | Deploy container, Compose homelab, tunnel, update, rollback |
-| [docs/releases/v0.1.0.md](docs/releases/v0.1.0.md) | Catatan rilis |
+| [docs/releases/v0.2.1.md](docs/releases/v0.2.1.md) | Catatan rilis terbaru |
 | [docs/GLOSSARY.md](docs/GLOSSARY.md) | Istilah teknis yang dipakai di repo |
 | [docs/decisions/](docs/decisions/) | Architecture Decision Records |
 
